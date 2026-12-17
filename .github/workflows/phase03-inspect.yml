@@ -1,0 +1,87 @@
+name: Phase 03 source inspection
+
+on:
+  push:
+    branches:
+      - ai-dev-v9.20.38
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout development branch
+        uses: actions/checkout@v4
+
+      - name: Verify and extract project archive
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, zipfile, os, shutil
+          root = pathlib.Path(".").resolve()
+          archive = root / "ChatBOT_v9.20.38_PHASE03_AI_VOICE_TEXT_FIRST_V13.zip"
+          checksum_file = root / "ChatBOT_v9.20.38_PHASE03_AI_VOICE_TEXT_FIRST_V13.zip.sha256"
+          output = root / "phase03_artifact"
+          source = output / "source"
+          output.mkdir(exist_ok=True)
+          source.mkdir(exist_ok=True)
+          if not archive.is_file() or not checksum_file.is_file():
+              raise SystemExit("Required ZIP or SHA-256 file is missing")
+          expected = checksum_file.read_text(encoding="utf-8").strip().split()[0].lower()
+          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+          if digest != expected:
+              raise SystemExit(f"SHA-256 mismatch: expected {expected}, actual {digest}")
+          with zipfile.ZipFile(archive) as zf:
+              bad = zf.testzip()
+              if bad:
+                  raise SystemExit(f"Corrupt ZIP member: {bad}")
+              for item in zf.infolist():
+                  target = (source / item.filename).resolve()
+                  if not target.is_relative_to(source.resolve()):
+                      raise SystemExit(f"Unsafe ZIP path: {item.filename}")
+              zf.extractall(source)
+          files = []
+          for p in sorted(source.rglob("*")):
+              if p.is_file():
+                  files.append({
+                      "path": str(p.relative_to(source)),
+                      "size": p.stat().st_size,
+                      "suffix": p.suffix.lower()
+                  })
+          report = {
+              "archive": archive.name,
+              "sha256_expected": expected,
+              "sha256_actual": digest,
+              "sha256_verified": True,
+              "zip_integrity": "passed",
+              "files_total": len(files),
+              "files": files
+          }
+          (output / "inspection.json").write_text(
+              json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+          (output / "inspection.txt").write_text(
+              "SHA-256: VERIFIED\\nZIP integrity: PASSED\\n"
+              f"Extracted files: {len(files)}\\n\\n" +
+              "\\n".join(f'{f["size"]:>10}  {f["path"]}' for f in files),
+              encoding="utf-8")
+          with zipfile.ZipFile(output / "ChatBOT_v9.20.38_PHASE03_EXTRACTED.zip", "w",
+                               compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              for p in sorted(source.rglob("*")):
+                  if p.is_file():
+                      zf.write(p, p.relative_to(source))
+          print(f"Verified archive {digest}; extracted {len(files)} files")
+          PY
+
+      - name: Upload extracted source and inspection report
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase03-extracted
+          path: |
+            phase03_artifact/ChatBOT_v9.20.38_PHASE03_EXTRACTED.zip
+            phase03_artifact/inspection.json
+            phase03_artifact/inspection.txt
+          retention-days: 1
+          if-no-files-found: error
